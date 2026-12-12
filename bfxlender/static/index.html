@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="lender-token" content="__TOKEN__">
+<title>bfx-lender</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-in">
+    <div class="brand"><span class="mark" aria-hidden="true"></span>bfx-lender<span class="sub">自架放貸機器人</span></div>
+    <div class="top-right"><span id="run-mode" class="pill off"></span><span id="updated" class="muted"></span></div>
+  </div>
+</header>
+<main id="bots">
+  <div class="skeleton" aria-busy="true" aria-label="讀取中">
+    <div class="sk-line"></div>
+    <div class="sk-row"><div class="sk-block"></div><div class="sk-block"></div></div>
+    <div class="sk-block tall"></div>
+  </div>
+</main>
+<footer class="foot">
+  <p>利率為單利年化（日利率 × 365），「滾倉 1 年」另按每日複利估算。Bitfinex 會從利息中抽成（一般掛單 15%），「實際年化」已按 15% 估算，實際以帳戶明細為準。</p>
+  <p>本工具只是自動化掛單，不是投資建議；放貸有平台、利率與流動性風險。</p>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>

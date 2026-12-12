@@ -1,0 +1,20 @@
+{
+  "interval_seconds": 60,
+  "dashboard": { "host": "127.0.0.1", "port": 8787 },
+  "bots": [
+    {
+      "name": "USDT Lender",
+      "currency": "USDT",
+      "enabled": true,
+      "mode": "high_yield",
+      "max_period_days": 30,
+      "reserve": 0,
+      "min_apr": 0,
+      "max_apr": 0,
+      "max_offers": 8,
+      "tail_share": 0,
+      "tail_min_apr": 100,
+      "tail_max_apr": 1000
+    }
+  ]
+}
