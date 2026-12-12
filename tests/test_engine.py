@@ -544,6 +544,85 @@ class PermissionsTest(unittest.TestCase):
         self.assertEqual((problems, len(warnings)), ([], 2))
 
 
+class EarningsScheduleTest(unittest.TestCase):
+    """Interest is read at start-up, then once a day at 09:31 Taiwan time (01:31 UTC), retrying until that day's payment shows."""
+
+    def setUp(self):
+        self.day0 = (NOW_MS // 1000) - (NOW_MS // 1000) % 86_400  # 00:00 UTC of the test day
+        self.t = self.day0 + 3600  # 01:00 UTC = 09:00 Taiwan
+        self.ex = FakeExchange("10000")
+        self.e = Engine(self.ex, Store(":memory:"), live=True, clock=lambda: self.t, sleep=lambda s: None)
+
+    def at(self, hh, mm):
+        self.t = self.day0 + hh * 3600 + mm * 60
+
+    def reads(self):
+        return sum(1 for c in self.ex.calls if c.startswith("ledger:"))
+
+    def pay(self, hh, mm, n, amount="1"):
+        mts = (self.day0 + hh * 3600 + mm * 60) * 1000
+        self.ex.ledger.append(LedgerEntry(n, "UST", "funding", mts, D(amount), D("10000"), "Margin Funding Payment on wallet funding"))
+
+    def test_start_up_then_daily_at_0931_taiwan(self):
+        self.pay(-23, 30, 1)  # yesterday's 09:30 payment
+        self.assertEqual(self.e.sync_earnings("UST"), 1)  # first call: read at start-up
+        self.at(1, 20)
+        self.assertEqual(self.e.sync_earnings("UST"), 0)  # 09:20 Taiwan: nothing until 09:31
+        self.assertEqual(self.reads(), 1)
+        self.pay(1, 30, 2)  # today's payment booked at 09:30 Taiwan
+        self.at(1, 30)
+        self.assertEqual(self.e.sync_earnings("UST"), 0)
+        self.assertEqual(self.reads(), 1)
+        self.at(1, 31)
+        self.assertEqual(self.e.sync_earnings("UST"), 1)  # 09:31 Taiwan: read, today's payment is in
+        for hh, mm in ((1, 40), (5, 0), (12, 0), (23, 59), (25, 30)):
+            self.at(hh, mm)
+            self.assertEqual(self.e.sync_earnings("UST"), 0)  # done for the day, including 09:30 the next day
+        self.assertEqual(self.reads(), 2)
+        self.at(25, 31)
+        self.e.sync_earnings("UST")
+        self.assertEqual(self.reads(), 3)  # next day's 09:31
+
+    def test_late_payment_is_retried_every_five_minutes_then_given_up(self):
+        self.e.sync_earnings("UST")  # start-up at 09:00 Taiwan, nothing yet
+        self.at(1, 31)
+        self.assertEqual(self.e.sync_earnings("UST"), 0)  # payment not booked yet
+        self.at(1, 34)
+        self.e.sync_earnings("UST")
+        self.assertEqual(self.reads(), 2)  # not before five minutes
+        self.pay(1, 35, 7)
+        self.at(1, 36)
+        self.assertEqual(self.e.sync_earnings("UST"), 1)  # five minutes later: found
+        self.at(1, 50)
+        self.e.sync_earnings("UST")
+        self.assertEqual(self.reads(), 3)
+        # another day where the payment never shows: stops asking three hours after 09:31
+        self.at(25, 31)
+        self.e.sync_earnings("UST")
+        for minute in range(36, 60 * 4, 5):
+            self.t = self.day0 + 86_400 + 3600 + minute * 60
+            self.e.sync_earnings("UST")
+        reads = self.reads()
+        self.at(30, 0)
+        self.e.sync_earnings("UST")
+        self.assertEqual(self.reads(), reads)
+
+    def test_a_failed_read_is_tried_again(self):
+        self.e.sync_earnings("UST")
+        self.at(1, 31)
+        with mock.patch.object(self.ex, "interest_ledger", side_effect=BitfinexError("down")):
+            with self.assertRaises(BitfinexError):
+                self.e.sync_earnings("UST")
+        self.pay(1, 30, 9)
+        self.at(1, 37)
+        self.assertEqual(self.e.sync_earnings("UST"), 1)
+
+    def test_force_reads_now(self):
+        self.e.sync_earnings("UST")
+        self.e.sync_earnings("UST", force=True)
+        self.assertEqual(self.reads(), 2)
+
+
 class EarningsTest(unittest.TestCase):
     def test_syncs_interest_payments_incrementally(self):
         ex = FakeExchange("10000")

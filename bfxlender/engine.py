@@ -24,7 +24,13 @@ MAX_CANCELS_PER_CYCLE = 40
 IMPOSSIBLE_SLACK = Decimal("0.01")  # offers + loans may not exceed the wallet balance by more than rounding
 EXPIRY_SLACK_MS = 10 * 60_000  # a loan gone this close to its end ran its full length
 WATCH_GAP_MS = 5 * 60_000  # the last look was this recent: a loan now gone was returned about now
-EARNINGS_SYNC_SECONDS = 15 * 60
+# Interest is read once a day, at 09:31 Taiwan time (01:31 UTC): Bitfinex books the day's payment at about 09:30.
+# Also once when the program starts. If the 09:31 read does not yet show that day's payment (or fails), it is tried
+# again every EARNINGS_RETRY_SECONDS until the payment shows up or EARNINGS_GIVE_UP_SECONDS after 09:31.
+EARNINGS_SYNC_UTC_MINUTE = 1 * 60 + 31
+EARNINGS_RETRY_SECONDS = 5 * 60
+EARNINGS_GIVE_UP_SECONDS = 3 * 3600
+EARNINGS_PAYMENT_EARLY_MS = 15 * 60_000  # a payment booked this long before 09:31 still counts as that day's
 HISTORY_REFRESH_SECONDS = 6 * 3600  # every cycle already adds the newest trades; this only closes gaps
 HISTORY_RETRY_SECONDS = 5 * 60
 RETENTION_MS = 90 * 86_400_000
@@ -154,7 +160,8 @@ class Engine:
         self.sleep = sleep
         self.settle_seconds = settle_seconds
         self._last_plan: dict[str, str] = {}
-        self._last_earnings_sync: dict[str, float] = {}
+        self._last_earnings_sync: dict[str, float] = {}  # last attempt, by currency
+        self._earnings_done_slot: dict[str, float] = {}  # the 09:31 slot whose payment is already in, by currency
         self.history: dict[str, dict[int, Trade]] = {}  # three days of public trades per symbol, by trade id: dashboard only
         self._history_at: dict[str, float] = {}
 
@@ -475,16 +482,36 @@ class Engine:
 
     # ---- earnings --------------------------------------------------------------------------
 
+    @staticmethod
+    def earnings_slot(now: float) -> float:
+        """The most recent daily read time (09:31 Taiwan = 01:31 UTC) at or before now, in epoch seconds."""
+        day = now - now % 86_400
+        slot = day + EARNINGS_SYNC_UTC_MINUTE * 60
+        return slot if slot <= now else slot - 86_400
+
     def sync_earnings(self, currency: str, force: bool = False) -> int:
-        """Pull new interest payments from the ledger. Returns how many were new."""
+        """Pull new interest payments from the ledger. Returns how many were new.
+
+        Reads once when the program starts, then once a day at 09:31 Taiwan time (see EARNINGS_SYNC_UTC_MINUTE);
+        force reads now.
+        """
         now = self.clock()
-        if not force and now - self._last_earnings_sync.get(currency, 0) < EARNINGS_SYNC_SECONDS:
-            return 0
+        slot = self.earnings_slot(now)
+        first = currency not in self._last_earnings_sync
+        if not force and not first:
+            if self._earnings_done_slot.get(currency) == slot:
+                return 0
+            if self._last_earnings_sync[currency] >= slot and now - self._last_earnings_sync[currency] < EARNINGS_RETRY_SECONDS:
+                return 0
         self._last_earnings_sync[currency] = now
         start = self.store.last_earning_ms(currency)
         entries = self.client.interest_ledger(currency, start_ms=start + 1 if start else 0)
         funding = [e for e in entries if e.amount > 0 and (e.wallet in (None, "funding"))]
-        return self.store.upsert_earnings(funding)
+        added = self.store.upsert_earnings(funding)
+        latest = self.store.last_earning_ms(currency) or 0
+        if latest >= (slot * 1000 - EARNINGS_PAYMENT_EARLY_MS) or now - slot >= EARNINGS_GIVE_UP_SECONDS:
+            self._earnings_done_slot[currency] = slot  # today's payment is in (or it is too late to keep asking)
+        return added
 
 
 class Runner(threading.Thread):
